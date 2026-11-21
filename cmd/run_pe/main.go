@@ -75,8 +75,7 @@ func main() {
 	// baseFor maps a DLL name to its runtime load address.  On Windows you
 	// could call LoadLibrary here; on other platforms this returns 0.
 	baseFor := func(dllName string) uint64 {
-		_ = dllName
-		return 0 // extend with platform-specific LoadLibrary as needed
+		return loadedDLLBase(dllName)
 	}
 
 	resolver := mapper.AsFunctionResolver(baseFor)
