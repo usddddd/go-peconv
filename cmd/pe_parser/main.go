@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/go-peconv/peconv/peconv"
+	"github.com/usddddd/go-peconv/peconv"
 )
 
 func main() {

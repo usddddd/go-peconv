@@ -26,7 +26,7 @@ import (
 	"strconv"
 	"unsafe"
 
-	"github.com/go-peconv/peconv"
+	"github.com/usddddd/go-peconv/peconv"
 )
 
 func main() {
