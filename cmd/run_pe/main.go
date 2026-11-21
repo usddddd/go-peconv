@@ -88,15 +88,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "[-] LoadPEFromBytes failed — aborting")
 		os.Exit(1)
 	}
-	defer peconv.FreePeBuffer(mapped)
+	// check if linux/osx (e.g. skipping exec) and only then defer free, otherwise skip on windows to avoid race cond
+	defer peconv.FreePeBuffer(mapped) // consider freeing only if we skip execution
 
-	loadedBase := peconv.GetImageBase(mapped)
+	loadedBase := uint64(uintptr(unsafe.Pointer(&mapped[0])))
 	fmt.Printf("[+] Mapped at base  : 0x%016X\n", loadedBase)
 	fmt.Printf("[+] Mapped size     : 0x%08X (%d bytes)\n", len(mapped), len(mapped))
 
 	// ── Report import resolution ─────────────────────────────────────────────
 	fmt.Println("\n[*] Resolved imports:")
 	resolved, unresolved := 0, 0
+	// baseFor returns 0 — imports show RVAs, not resolved VAs.
+	// Plug in LoadLibrary/GetProcAddress here for live resolution.
 	peconv.WalkImportThunks(mapped, func(libName, funcName string, ordinal uint16, thunkRVA uint32) {
 		if thunkRVA+8 > uint32(len(mapped)) {
 			unresolved++

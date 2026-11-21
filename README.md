@@ -46,19 +46,19 @@ Platform notes:
 ## Installation
 
 ```bash
-go get github.com/go-peconv/peconv
+go get github.com/usddddd/go-peconv
 ```
 
 Or clone and use a local replace directive:
 
 ```bash
-git clone https://github.com/go-peconv/peconv.git
+git clone https://github.com/usddddd/go-peconv.git
 ```
 
 ```go
 // go.mod
-require github.com/go-peconv/peconv v0.0.0
-replace github.com/go-peconv/peconv => ../peconv
+require github.com/usddddd/go-peconv v0.0.0
+replace github.com/usddddd/go-peconv => ../peconv
 ```
 
 ---
@@ -71,7 +71,7 @@ package main
 import (
     "fmt"
     "os"
-    "github.com/go-peconv/peconv/peconv"
+    "github.com/usddddd/go-peconv/peconv"
 )
 
 func main() {
@@ -172,8 +172,14 @@ Loads a PE file into memory, applies relocations, resolves imports (using the in
 
 **Build:**
 
+### Linux build
 ```bash
 go build -o run_pe ./cmd/run_pe
+```
+
+### Windows build on wsl
+```powershell
+GOOS=windows GOARCH=amd64 go build -o run_pe.exe ./cmd/run_pe
 ```
 
 **Run:**
