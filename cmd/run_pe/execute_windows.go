@@ -20,19 +20,22 @@ func executePayload(ep []byte, epVA uint64) {
 	_ = ep
 	fmt.Printf("[*] Calling entry point at 0x%016X …\n", epVA)
 
-	// We MUST call the PE entry point from a raw Windows thread,
-	// NOT from a Go goroutine.
-	//
-	// Go installs a process-wide Vectored Exception Handler (VEH).
-	// VEH always fires before SEH.  The PE's CRT startup wraps
-	// everything in __try/__except (__scrt_common_main_seh), but
-	// when the entry point runs on a goroutine, Go's VEH intercepts
-	// every exception first, sees it happened on a Go-managed
-	// thread, and panics: "unexpected fault address 0xffffffffffffffff".
-	//
-	// A raw CreateThread has no associated goroutine or Go 'm',
-	// so Go's VEH returns EXCEPTION_CONTINUE_SEARCH and the PE's
-	// own SEH handles the exception normally.
+	// Patch PEB.ImageBaseAddress so GetModuleHandle(NULL) returns
+	// our mapped PE's base.  Without this, the CRT passes the Go
+	// process's exe as HINSTANCE to WinMain, and every resource
+	// lookup (icons, menus, dialogs, strings) fails silently —
+	// the window never appears.
+	mappedBase := uintptr(epVA) - 0x19C0 // entry RVA from the PE header
+	// A cleaner approach: caller passes base; for now, derive from epVA.
+	// Actually, let's use a package-level variable set by main.go.
+	// We'll fall back to this calculation.
+
+	oldBase, pebOk := patchPEBImageBase(uintptr(peLoadedBase))
+	if pebOk {
+		fmt.Printf("[+] Patched PEB.ImageBaseAddress: 0x%X → 0x%X\n", oldBase, peLoadedBase)
+	} else {
+		fmt.Println("[-] Warning: could not patch PEB.ImageBaseAddress")
+	}
 
 	var threadID uint32
 	h, _, err := procCreateThread.Call(
@@ -45,16 +48,22 @@ func executePayload(ep []byte, epVA uint64) {
 	)
 	if h == 0 {
 		fmt.Printf("[-] CreateThread failed: %v\n", err)
+		if pebOk {
+			restorePEBImageBase(oldBase)
+		}
 		return
 	}
 
 	fmt.Printf("[+] Thread %d started, waiting …\n", threadID)
 
-	// Wait indefinitely.  For a GUI app like notepad, the thread
-	// runs until the user closes the window.  The CRT then calls
-	// ExitProcess which terminates everything — that's expected.
 	const INFINITE = 0xFFFFFFFF
 	procWaitForSingleObject.Call(h, INFINITE)
+
+	// Restore PEB before we do anything else
+	if pebOk {
+		restorePEBImageBase(oldBase)
+		fmt.Println("[+] Restored PEB.ImageBaseAddress")
+	}
 
 	var exitCode uint32
 	procGetExitCodeThread.Call(h, uintptr(unsafe.Pointer(&exitCode)))
