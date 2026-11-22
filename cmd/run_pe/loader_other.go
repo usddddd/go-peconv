@@ -10,3 +10,5 @@ func patchPEBImageBase(newBase uintptr) (uintptr, bool)                         
 func restorePEBImageBase(oldBase uintptr)                                                  {}
 func patchLoaderEntry(origBase, newBase, newEP uintptr, newSize uint32) bool                { return false }
 func restoreLoaderEntry()                                                                  {}
+func activatePEManifest(pePath string) (hActCtx, cookie uintptr, ok bool)                  { return 0, 0, false }
+func deactivatePEManifest(hActCtx, cookie uintptr)                                         {}

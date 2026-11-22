@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"syscall"
 	"unsafe"
 )
@@ -11,6 +12,12 @@ var procGetProcAddress = syscall.NewLazyDLL("kernel32.dll").NewProc("GetProcAddr
 var procRtlAddFunctionTable = syscall.NewLazyDLL("ntdll.dll").NewProc("RtlAddFunctionTable")
 var procFlushInstructionCache = syscall.NewLazyDLL("kernel32.dll").NewProc("FlushInstructionCache")
 var procNtQueryInformationProcess = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationProcess")
+
+// Activation context APIs — needed to load side-by-side DLLs (e.g. comctl32 v6)
+var procCreateActCtxW = syscall.NewLazyDLL("kernel32.dll").NewProc("CreateActCtxW")
+var procActivateActCtx = syscall.NewLazyDLL("kernel32.dll").NewProc("ActivateActCtx")
+var procDeactivateActCtx = syscall.NewLazyDLL("kernel32.dll").NewProc("DeactivateActCtx")
+var procReleaseActCtx = syscall.NewLazyDLL("kernel32.dll").NewProc("ReleaseActCtx")
 
 func loadedDLLBase(dllName string) uint64 {
 	dll, err := syscall.LoadDLL(dllName)
@@ -195,4 +202,80 @@ func restoreLoaderEntry() {
 	*(*uintptr)(unsafe.Pointer(ldrEntryAddr + 0x38)) = ldrOrigEntryPoint
 	*(*uint32)(unsafe.Pointer(ldrEntryAddr + 0x40)) = ldrOrigSizeOfImage
 	ldrEntryAddr = 0
+}
+
+// ---------------------------------------------------------------------------
+// Activation Context — side-by-side DLL loading
+// ---------------------------------------------------------------------------
+//
+// Many Windows EXEs ship with a manifest (embedded as RT_MANIFEST resource
+// ID 1) that requests specific versions of system DLLs.  Most importantly,
+// notepad.exe (and virtually every modern GUI app) requests comctl32.dll v6
+// via its manifest.  Without an active activation context, LoadLibrary
+// returns comctl32 v5 — the ancient version that lacks ordinals #345
+// (InitMUILanguage) and #381 (SetWindowSubclass), among others.
+//
+// activatePEManifest creates an activation context from the target PE file's
+// embedded manifest and pushes it onto the thread's activation context stack.
+// This MUST be called before import resolution (before LoadPEFromBytes /
+// FillImports) so that LoadLibrary("COMCTL32.dll") returns v6.
+
+// ACTCTXW structure layout on x64 (56 bytes / 0x38)
+type actctxW struct {
+	cbSize                 uint32  // +0x00
+	dwFlags                uint32  // +0x04
+	lpSource               uintptr // +0x08  *uint16 (LPCWSTR)
+	wProcessorArchitecture uint16  // +0x10
+	wLangId                uint16  // +0x12
+	// 4 bytes implicit padding        +0x14
+	lpAssemblyDirectory uintptr // +0x18  *uint16
+	lpResourceName      uintptr // +0x20  *uint16 / MAKEINTRESOURCE
+	lpApplicationName   uintptr // +0x28  *uint16
+	hModule             uintptr // +0x30
+}
+
+const actctxFlagResourceNameValid = 0x00000008
+
+// activatePEManifest creates an activation context from pePath's embedded
+// manifest (resource ID 1) and activates it on the current thread.
+// Returns the context handle and cookie needed for deactivation.
+func activatePEManifest(pePath string) (hActCtx, cookie uintptr, ok bool) {
+	sourceUTF16, err := syscall.UTF16PtrFromString(pePath)
+	if err != nil {
+		fmt.Printf("[-] activatePEManifest: bad path: %v\n", err)
+		return 0, 0, false
+	}
+
+	var ctx actctxW
+	ctx.cbSize = uint32(unsafe.Sizeof(ctx))
+	ctx.dwFlags = actctxFlagResourceNameValid
+	ctx.lpSource = uintptr(unsafe.Pointer(sourceUTF16))
+	ctx.lpResourceName = 1 // MAKEINTRESOURCE(1) — standard manifest ID
+
+	h, _, lastErr := procCreateActCtxW.Call(uintptr(unsafe.Pointer(&ctx)))
+	invalidHandle := ^uintptr(0) // INVALID_HANDLE_VALUE
+	if h == invalidHandle {
+		fmt.Printf("[-] CreateActCtxW failed: %v\n", lastErr)
+		return 0, 0, false
+	}
+	fmt.Printf("[+] CreateActCtxW succeeded (handle=0x%X)\n", h)
+
+	var ck uintptr
+	r, _, lastErr := procActivateActCtx.Call(h, uintptr(unsafe.Pointer(&ck)))
+	if r == 0 {
+		fmt.Printf("[-] ActivateActCtx failed: %v\n", lastErr)
+		procReleaseActCtx.Call(h)
+		return 0, 0, false
+	}
+	fmt.Printf("[+] ActivateActCtx succeeded (cookie=0x%X)\n", ck)
+
+	return h, ck, true
+}
+
+// deactivatePEManifest reverses activatePEManifest — deactivates and
+// releases the activation context.
+func deactivatePEManifest(hActCtx, cookie uintptr) {
+	procDeactivateActCtx.Call(0, cookie)
+	procReleaseActCtx.Call(hActCtx)
+	fmt.Println("[+] Deactivated PE manifest context")
 }
