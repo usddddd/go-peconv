@@ -250,6 +250,14 @@ func main() {
 	})
 	fmt.Printf("[+] %d resolved, %d unresolved\n", resolved, unresolved)
 
+	// ── DLL exports ────────────────────────────────────────────────────────
+	if IsDLL(mapped) {
+		fmt.Printf("[*] Discovering exports for DLL\n")
+		printExports(mapped)
+	} else {
+		fmt.Printf("[*] No exports for PE file\n")
+	}
+
 	// ── TLS callbacks ────────────────────────────────────────────────────────
 	relocVals := peconv.CollectRelocValues(mapped)
 	callbacks := peconv.ListTLSCallbacks(mapped, relocVals)
