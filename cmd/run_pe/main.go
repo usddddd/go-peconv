@@ -93,6 +93,7 @@ func main() {
 	defer peconv.FreePeBuffer(mapped) // consider freeing only if we skip execution
 
 	loadedBase := uint64(uintptr(unsafe.Pointer(&mapped[0])))
+	peLoadedBase = loadedBase
 	fmt.Printf("[+] Mapped at base  : 0x%016X\n", loadedBase)
 	fmt.Printf("[+] Mapped size     : 0x%08X (%d bytes)\n", len(mapped), len(mapped))
 

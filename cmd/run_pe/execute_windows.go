@@ -8,6 +8,10 @@ import (
 	"unsafe"
 )
 
+// peLoadedBase must be set by main.go to the mapped PE's base VA
+// before calling executePayload.
+var peLoadedBase uint64
+
 var (
 	k32ForExec              = syscall.NewLazyDLL("kernel32.dll")
 	procCreateThread        = k32ForExec.NewProc("CreateThread")
@@ -25,11 +29,6 @@ func executePayload(ep []byte, epVA uint64) {
 	// process's exe as HINSTANCE to WinMain, and every resource
 	// lookup (icons, menus, dialogs, strings) fails silently —
 	// the window never appears.
-	mappedBase := uintptr(epVA) - 0x19C0 // entry RVA from the PE header
-	// A cleaner approach: caller passes base; for now, derive from epVA.
-	// Actually, let's use a package-level variable set by main.go.
-	// We'll fall back to this calculation.
-
 	oldBase, pebOk := patchPEBImageBase(uintptr(peLoadedBase))
 	if pebOk {
 		fmt.Printf("[+] Patched PEB.ImageBaseAddress: 0x%X → 0x%X\n", oldBase, peLoadedBase)
