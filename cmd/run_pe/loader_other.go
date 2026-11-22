@@ -8,3 +8,5 @@ func registerExceptionHandlers(pdataAddr uintptr, entryCount uint32, baseAddr ui
 func flushICache(baseAddr uintptr, size uintptr)                                           {}
 func patchPEBImageBase(newBase uintptr) (uintptr, bool)                                    { return 0, false }
 func restorePEBImageBase(oldBase uintptr)                                                  {}
+func patchLoaderEntry(origBase, newBase, newEP uintptr, newSize uint32) bool                { return false }
+func restoreLoaderEntry()                                                                  {}

@@ -24,18 +24,22 @@ func executePayload(ep []byte, epVA uint64) {
 	_ = ep
 	fmt.Printf("[*] Calling entry point at 0x%016X …\n", epVA)
 
-	// --- Diagnostics: verify PEB patch and key APIs ---
 	base := uintptr(peLoadedBase)
 
-	// Check that the PE header at our mapped base is valid
-	if *(*uint16)(unsafe.Pointer(base)) == 0x5A4D { // "MZ"
+	// --- Verify MZ signature ---
+	if *(*uint16)(unsafe.Pointer(base)) == 0x5A4D {
 		fmt.Println("[+] MZ signature valid at mapped base")
 	} else {
 		fmt.Printf("[-] BAD: no MZ at mapped base 0x%X (got 0x%X)\n",
 			base, *(*uint16)(unsafe.Pointer(base)))
 	}
 
-	// Patch PEB.ImageBaseAddress
+	// --- Read SizeOfImage from PE header ---
+	eLfanew := *(*uint32)(unsafe.Pointer(base + 0x3C))
+	sizeOfImage := *(*uint32)(unsafe.Pointer(base + uintptr(eLfanew) + 0x50))
+	fmt.Printf("[*] PE SizeOfImage = 0x%X\n", sizeOfImage)
+
+	// --- Patch PEB.ImageBaseAddress ---
 	oldBase, pebOk := patchPEBImageBase(base)
 	if pebOk {
 		fmt.Printf("[+] Patched PEB.ImageBaseAddress: 0x%X → 0x%X\n", oldBase, base)
@@ -43,37 +47,47 @@ func executePayload(ep []byte, epVA uint64) {
 		fmt.Println("[-] Warning: could not patch PEB.ImageBaseAddress")
 	}
 
-	// Verify GetModuleHandle(NULL) now returns our base
+	// --- Patch the EXE's LDR_DATA_TABLE_ENTRY ---
+	// This makes FindResourceExW (and all resource APIs) work, because
+	// modern Windows validates HMODULE against the PEB loader tables.
+	ldrOk := patchLoaderEntry(oldBase, base, uintptr(epVA), sizeOfImage)
+	if ldrOk {
+		fmt.Println("[+] Patched EXE LDR_DATA_TABLE_ENTRY (DllBase, EntryPoint, SizeOfImage)")
+	} else {
+		fmt.Println("[-] Warning: could not find/patch EXE LDR entry")
+	}
+
+	// --- Verify GetModuleHandle(NULL) ---
 	k32 := syscall.NewLazyDLL("kernel32.dll")
 	procGetModuleHandleW := k32.NewProc("GetModuleHandleW")
 	gmh, _, _ := procGetModuleHandleW.Call(0)
 	fmt.Printf("[*] GetModuleHandle(NULL) = 0x%X (expect 0x%X) → %s\n",
 		gmh, base, map[bool]string{true: "MATCH", false: "MISMATCH"}[gmh == base])
 
-	// Check if we can find resources in the mapped PE
+	// --- Probe resources (parameter order: hModule, lpType, lpName, wLanguage) ---
 	procFindResourceW := syscall.NewLazyDLL("kernel32.dll").NewProc("FindResourceExW")
-	// RT_MANIFEST = 24, resource ID 1
-	res, _, _ := procFindResourceW.Call(base, uintptr(1), uintptr(24), 0)
+	// RT_MANIFEST = 24, name = 1
+	res, _, _ := procFindResourceW.Call(base, uintptr(24), uintptr(1), 0)
 	if res != 0 {
-		fmt.Println("[+] FindResourceExW(RT_MANIFEST) succeeded — resources accessible")
+		fmt.Println("[+] FindResourceExW(RT_MANIFEST, 1) succeeded — resources accessible!")
 	} else {
-		fmt.Println("[*] FindResourceExW(RT_MANIFEST) returned NULL (may not have manifest, that's ok)")
+		fmt.Println("[*] FindResourceExW(RT_MANIFEST, 1) returned NULL")
 	}
 
-	// Try to find notepad's icon (usually resource ID 2 or similar, RT_GROUP_ICON = 14)
-	resIcon, _, _ := procFindResourceW.Call(base, uintptr(2), uintptr(14), 0)
+	// RT_GROUP_ICON = 14, name = 1
+	resIcon, _, _ := procFindResourceW.Call(base, uintptr(14), uintptr(1), 0)
 	if resIcon != 0 {
-		fmt.Println("[+] FindResourceExW(RT_GROUP_ICON) succeeded — icon resources accessible")
+		fmt.Println("[+] FindResourceExW(RT_GROUP_ICON, 1) succeeded — icon resources accessible!")
 	} else {
-		fmt.Println("[*] FindResourceExW(RT_GROUP_ICON, id=2) returned NULL")
-		// Try ID 1
-		resIcon2, _, _ := procFindResourceW.Call(base, uintptr(1), uintptr(14), 0)
+		fmt.Println("[*] FindResourceExW(RT_GROUP_ICON, 1) returned NULL")
+		// Try name = 2
+		resIcon2, _, _ := procFindResourceW.Call(base, uintptr(14), uintptr(2), 0)
 		if resIcon2 != 0 {
-			fmt.Println("[+] FindResourceExW(RT_GROUP_ICON, id=1) succeeded")
+			fmt.Println("[+] FindResourceExW(RT_GROUP_ICON, 2) succeeded")
 		}
 	}
 
-	// --- Launch the thread ---
+	// --- Launch the PE on a native thread ---
 	var threadID uint32
 	h, _, err := procCreateThread.Call(
 		0,                                  // lpSecurityAttributes
@@ -85,6 +99,9 @@ func executePayload(ep []byte, epVA uint64) {
 	)
 	if h == 0 {
 		fmt.Printf("[-] CreateThread failed: %v\n", err)
+		if ldrOk {
+			restoreLoaderEntry()
+		}
 		if pebOk {
 			restorePEBImageBase(oldBase)
 		}
@@ -93,7 +110,7 @@ func executePayload(ep []byte, epVA uint64) {
 
 	fmt.Printf("[+] Thread %d started, waiting …\n", threadID)
 
-	// Wait 5 seconds first to see if the thread exits quickly (crash/silent failure)
+	// Wait 5 seconds first to see if the thread exits quickly
 	const WAIT_TIMEOUT = 0x00000102
 	r, _, _ := procWaitForSingleObject.Call(h, 5000)
 	if r == WAIT_TIMEOUT {
@@ -104,7 +121,11 @@ func executePayload(ep []byte, epVA uint64) {
 		fmt.Println("[!] Thread exited within 5 seconds — likely a startup failure")
 	}
 
-	// Restore PEB
+	// --- Restore everything ---
+	if ldrOk {
+		restoreLoaderEntry()
+		fmt.Println("[+] Restored LDR_DATA_TABLE_ENTRY")
+	}
 	if pebOk {
 		restorePEBImageBase(oldBase)
 		fmt.Println("[+] Restored PEB.ImageBaseAddress")
