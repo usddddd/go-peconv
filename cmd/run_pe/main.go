@@ -64,21 +64,22 @@ func main() {
 	fmt.Printf("[*] Entry point RVA : 0x%08X\n", peconv.GetEntryPointRVA(raw))
 	fmt.Printf("[*] Has relocations : %v\n", peconv.HasRelocations(raw))
 
-	// ── Build an in-process exports mapper for self-resolving ───────────────
-	// In a real loader you would enumerate loaded DLLs and call mapper.AddModule
-	// for each one.  Here we demonstrate the pattern and fall back gracefully.
-	mapper := peconv.NewExportsMapper()
-
-	// Add the payload itself so it can resolve internal forwarders.
-	mapper.AddModule(raw)
-
-	// baseFor maps a DLL name to its runtime load address.  On Windows you
-	// could call LoadLibrary here; on other platforms this returns 0.
-	baseFor := func(dllName string) uint64 {
-		return loadedDLLBase(dllName)
+	// ── Build import resolver ────────────────────────────────────────────────
+	// On Windows we use LoadLibrary + GetProcAddress directly for live execution.
+	// On other platforms we fall back to the ExportsMapper for static analysis.
+	var resolver peconv.FunctionResolver
+	if loadedDLLBase("kernel32.dll") != 0 {
+		// Live Windows — resolve imports via the real Windows loader
+		resolver = resolveImport
+	} else {
+		// Static analysis mode — use the exports mapper
+		mapper := peconv.NewExportsMapper()
+		mapper.AddModule(raw)
+		baseFor := func(dllName string) uint64 {
+			return loadedDLLBase(dllName)
+		}
+		resolver = mapper.AsFunctionResolver(baseFor)
 	}
-
-	resolver := mapper.AsFunctionResolver(baseFor)
 
 	// ── Map and load ─────────────────────────────────────────────────────────
 	fmt.Println("\n[*] Mapping PE into memory …")
@@ -97,8 +98,6 @@ func main() {
 	// ── Report import resolution ─────────────────────────────────────────────
 	fmt.Println("\n[*] Resolved imports:")
 	resolved, unresolved := 0, 0
-	// baseFor returns 0 — imports show RVAs, not resolved VAs.
-	// Plug in LoadLibrary/GetProcAddress here for live resolution.
 	peconv.WalkImportThunks(mapped, func(libName, funcName string, ordinal uint16, thunkRVA uint32) {
 		if thunkRVA+8 > uint32(len(mapped)) {
 			unresolved++
