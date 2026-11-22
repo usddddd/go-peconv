@@ -21,6 +21,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"strconv"
@@ -142,6 +143,33 @@ func main() {
 		fmt.Println("[!] TLS callbacks noted — invoke manually if executing on Windows.")
 	}
 
+	// ── Register x64 exception handlers (.pdata) ──────────────────
+	//
+	// Without this, the CRT entry point's __try/__except frame can't
+	// unwind and the first internal exception jumps to 0xFFFFFFFFFFFFFFFF.
+	{
+		lfanew := binary.LittleEndian.Uint32(mapped[0x3C:0x40])
+		optStart := lfanew + 24 // skip PE sig (4) + COFF header (20)
+
+		// PE32+ DataDirectory[3] = IMAGE_DIRECTORY_ENTRY_EXCEPTION
+		excOff := optStart + 112 + 3*8 // 112 = fixed optional header size for PE32+
+		excRVA := binary.LittleEndian.Uint32(mapped[excOff : excOff+4])
+		excSize := binary.LittleEndian.Uint32(mapped[excOff+4 : excOff+8])
+
+		if excRVA != 0 && excSize != 0 {
+			entryCount := excSize / 12 // sizeof(RUNTIME_FUNCTION) = 12
+			base := uintptr(unsafe.Pointer(&mapped[0]))
+			pdata := base + uintptr(excRVA)
+			if registerExceptionHandlers(pdata, entryCount, base) {
+				fmt.Printf("[+] Registered %d exception handlers (.pdata)\n", entryCount)
+			} else {
+				fmt.Println("[-] Failed to register exception handlers")
+			}
+		}
+	}
+
+	// Flush instruction cache for the mapped region
+	flushICache(uintptr(unsafe.Pointer(&mapped[0])), uintptr(len(mapped)))
 	// ── Entry point ──────────────────────────────────────────────────────────
 	epRVA := peconv.GetEntryPointRVA(mapped)
 	if epRVA == 0 {

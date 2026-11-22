@@ -2,10 +2,7 @@
 
 package main
 
-func loadedDLLBase(dllName string) uint64 {
-	return 0
-}
-
-func resolveImport(libName, funcName string, ordinal uint16) uint64 {
-	return 0
-}
+func loadedDLLBase(dllName string) uint64                                       { return 0 }
+func resolveImport(libName, funcName string, ordinal uint16) uint64             { return 0 }
+func registerExceptionHandlers(pdataAddr uintptr, entryCount uint32, baseAddr uintptr) bool { return false }
+func flushICache(baseAddr uintptr, size uintptr)                                {}

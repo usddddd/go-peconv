@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"encoding/binary"
 
 	"github.com/usddddd/go-peconv/peconv"
 )
