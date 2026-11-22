@@ -236,10 +236,23 @@ type actctxW struct {
 
 const actctxFlagResourceNameValid = 0x00000008
 
+// activateDLLManifest creates an activation context from pePath's embedded
+// manifest (resource ID 3) and activates it on the current thread.
+// Returns the context handle and cookie needed for deactivation.
+// func activateDLLManifest(dllPath string) (hActCtx, cookie uintptr, ok bool) {
+// 	// uses ID 2 (DLL default)
+// 	return activateManifest(dllPath, 2)
+// }
+
 // activatePEManifest creates an activation context from pePath's embedded
 // manifest (resource ID 1) and activates it on the current thread.
 // Returns the context handle and cookie needed for deactivation.
 func activatePEManifest(pePath string) (hActCtx, cookie uintptr, ok bool) {
+
+	return activateManifest(pePath, 1)
+}
+
+func activateManifest(pePath string, resId int) (hActCtx, cookie uintptr, ok bool) {
 	sourceUTF16, err := syscall.UTF16PtrFromString(pePath)
 	if err != nil {
 		fmt.Printf("[-] activatePEManifest: bad path: %v\n", err)
@@ -250,7 +263,7 @@ func activatePEManifest(pePath string) (hActCtx, cookie uintptr, ok bool) {
 	ctx.cbSize = uint32(unsafe.Sizeof(ctx))
 	ctx.dwFlags = actctxFlagResourceNameValid
 	ctx.lpSource = uintptr(unsafe.Pointer(sourceUTF16))
-	ctx.lpResourceName = 1 // MAKEINTRESOURCE(1) — standard manifest ID
+	ctx.lpResourceName = uintptr(resId) // MAKEINTRESOURCE(1) — standard manifest ID
 
 	h, _, lastErr := procCreateActCtxW.Call(uintptr(unsafe.Pointer(&ctx)))
 	invalidHandle := ^uintptr(0) // INVALID_HANDLE_VALUE

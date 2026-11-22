@@ -83,6 +83,11 @@ func main() {
 	}
 
 	// ── Map and load ─────────────────────────────────────────────────────────
+	// Activate target PE's manifest so comctl32 v6 loads (not v5)
+	hCtx, cookie, ctxOk := activatePEManifest(os.Args[1])
+	if ctxOk {
+		defer deactivatePEManifest(hCtx, cookie)
+	}
 	fmt.Println("\n[*] Mapping PE into memory …")
 	mapped := peconv.LoadPEFromBytes(raw, preferredBase, resolver)
 	if mapped == nil {

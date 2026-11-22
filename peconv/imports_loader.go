@@ -1,5 +1,7 @@
 package peconv
 
+import "encoding/binary"
+
 // imports_loader.go — import table parsing and filling
 // Port of imports_loader.cpp / imports_loader.h
 
@@ -188,6 +190,9 @@ func FillImports(buf []byte, resolver FunctionResolver) bool {
 
 			addr := resolver(libName, funcName, ordinal)
 			if addr == 0 {
+				// When resolution fails, zero the IAT slot instead of leaving
+				// the raw ILT value (which has IMAGE_ORDINAL_FLAG64 set)
+				binary.LittleEndian.PutUint64(buf[iatOff:], 0)
 				allOk = false
 			} else {
 				if is64 {
