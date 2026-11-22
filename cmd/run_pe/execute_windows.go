@@ -20,9 +20,132 @@ var (
 	procGetExitCodeThread   = k32ForExec.NewProc("GetExitCodeThread")
 )
 
+// ---------------------------------------------------------------------------
+// Vectored Exception Handler — catches crashes on the payload thread so we
+// get diagnostic output instead of a silent TerminateProcess.
+// ---------------------------------------------------------------------------
+
+var (
+	ntdllVEH            = syscall.NewLazyDLL("ntdll.dll")
+	procAddVEH          = ntdllVEH.NewProc("RtlAddVectoredExceptionHandler")
+	procRemoveVEH       = ntdllVEH.NewProc("RtlRemoveVectoredExceptionHandler")
+)
+
+// EXCEPTION_RECORD layout (we only need the first few fields)
+type exceptionRecord struct {
+	ExceptionCode    uint32
+	ExceptionFlags   uint32
+	ExceptionRecord  uintptr // *exceptionRecord
+	ExceptionAddress uintptr
+	NumberParameters uint32
+	_pad             uint32
+	// ExceptionInformation [EXCEPTION_MAXIMUM_PARAMETERS]uintptr follows
+}
+
+// CONTEXT layout: we only care about Rip for diagnostics (offset 0xF8 on x64)
+// Full CONTEXT is 1232 bytes on x64; we just read Rip from the right offset.
+
+// EXCEPTION_POINTERS
+type exceptionPointers struct {
+	ExceptionRecord *exceptionRecord
+	ContextRecord   uintptr // pointer to CONTEXT
+}
+
+// exceptionNames maps common exception codes to human-readable names.
+var exceptionNames = map[uint32]string{
+	0xC0000005: "ACCESS_VIOLATION",
+	0xC0000008: "INVALID_HANDLE",
+	0xC000001D: "ILLEGAL_INSTRUCTION",
+	0xC0000025: "NONCONTINUABLE_EXCEPTION",
+	0xC0000026: "INVALID_DISPOSITION",
+	0xC000008C: "ARRAY_BOUNDS_EXCEEDED",
+	0xC000008D: "FLOAT_DENORMAL_OPERAND",
+	0xC000008E: "FLOAT_DIVIDE_BY_ZERO",
+	0xC0000094: "INTEGER_DIVIDE_BY_ZERO",
+	0xC0000096: "PRIVILEGED_INSTRUCTION",
+	0xC00000FD: "STACK_OVERFLOW",
+	0xC0000374: "HEAP_CORRUPTION",
+	0xC0000409: "STACK_BUFFER_OVERRUN",
+	0xC0000602: "UNKNOWN_SOFTWARE_EXCEPTION",
+	0xE06D7363: "CPP_EXCEPTION (C++ throw)",
+	0x406D1388: "THREAD_NAME_SET",
+}
+
+var payloadThreadID uint32
+
+func installVEH() uintptr {
+	cb := syscall.NewCallback(func(ptrExPtrs uintptr) uintptr {
+		ep := (*exceptionPointers)(unsafe.Pointer(ptrExPtrs))
+		rec := ep.ExceptionRecord
+		code := rec.ExceptionCode
+
+		// Skip benign exceptions we don't want to report
+		// 0x406D1388 = SetThreadName (debugger helper), benign
+		// First-chance C++ exceptions are also often benign (caught by __try)
+		if code == 0x406D1388 {
+			return 0 // EXCEPTION_CONTINUE_SEARCH
+		}
+
+		name, ok := exceptionNames[code]
+		if !ok {
+			name = "UNKNOWN"
+		}
+
+		rip := *(*uint64)(unsafe.Pointer(ep.ContextRecord + 0xF8))
+
+		fmt.Printf("\n[!!] EXCEPTION on payload thread:\n")
+		fmt.Printf("     Code    : 0x%08X (%s)\n", code, name)
+		fmt.Printf("     Address : 0x%016X\n", rec.ExceptionAddress)
+		fmt.Printf("     RIP     : 0x%016X\n", rip)
+
+		if code == 0xC0000005 { // ACCESS_VIOLATION
+			// NumberParameters >= 2: [0]=read/write, [1]=target address
+			if rec.NumberParameters >= 2 {
+				infoBase := uintptr(unsafe.Pointer(rec)) + 40 // skip to ExceptionInformation
+				rwFlag := *(*uintptr)(unsafe.Pointer(infoBase))
+				targetAddr := *(*uintptr)(unsafe.Pointer(infoBase + 8))
+				rwStr := "read"
+				if rwFlag == 1 {
+					rwStr = "write"
+				} else if rwFlag == 8 {
+					rwStr = "DEP (execute)"
+				}
+				fmt.Printf("     Detail  : %s at 0x%016X\n", rwStr, targetAddr)
+			}
+		}
+
+		// Print whether the fault is inside the mapped PE
+		peBase := uintptr(peLoadedBase)
+		if rec.ExceptionAddress >= peBase && rec.ExceptionAddress < peBase+0x100000 {
+			offset := rec.ExceptionAddress - peBase
+			fmt.Printf("     → Inside mapped PE at offset +0x%X\n", offset)
+		} else {
+			fmt.Printf("     → Outside mapped PE (system DLL or other)\n")
+		}
+
+		return 0 // EXCEPTION_CONTINUE_SEARCH — let normal handling proceed
+	})
+
+	h, _, _ := procAddVEH.Call(1, cb) // 1 = first handler
+	return h
+}
+
+func removeVEH(h uintptr) {
+	if h != 0 {
+		procRemoveVEH.Call(h)
+	}
+}
+
 func executePayload(ep []byte, epVA uint64) {
 	_ = ep
 	fmt.Printf("[*] Calling entry point at 0x%016X …\n", epVA)
+
+	// Install a Vectored Exception Handler to catch crashes on the
+	// payload thread — without this, an unhandled exception silently
+	// terminates the entire process before we can print diagnostics.
+	vehHandle := installVEH()
+	defer removeVEH(vehHandle)
+	fmt.Println("[+] Installed Vectored Exception Handler for crash diagnostics")
 
 	base := uintptr(peLoadedBase)
 
@@ -122,6 +245,26 @@ func executePayload(ep []byte, epVA uint64) {
 		fmt.Println("[*]   STARTF_USESHOWWINDOW is NOT set → CRT uses SW_SHOWDEFAULT (10)")
 	}
 
+	// --- Set our own unhandled exception filter to prevent silent termination ---
+	procSetUEF := k32ForExec.NewProc("SetUnhandledExceptionFilter")
+	uefCB := syscall.NewCallback(func(ptrExPtrs uintptr) uintptr {
+		ep2 := (*exceptionPointers)(unsafe.Pointer(ptrExPtrs))
+		rec := ep2.ExceptionRecord
+		name, ok := exceptionNames[rec.ExceptionCode]
+		if !ok {
+			name = "UNKNOWN"
+		}
+		fmt.Printf("\n[!!] UNHANDLED EXCEPTION — process would normally terminate:\n")
+		fmt.Printf("     Code    : 0x%08X (%s)\n", rec.ExceptionCode, name)
+		fmt.Printf("     Address : 0x%016X\n", rec.ExceptionAddress)
+		fmt.Println("[!!] The payload crashed. This PE cannot run via reflective loading.")
+		fmt.Println("     If this is modern notepad.exe (WinRT/XAML), try a classic Win32 app instead.")
+		// Return EXCEPTION_EXECUTE_HANDLER (1) to prevent TerminateProcess
+		// and let the thread exit "gracefully"
+		return 1
+	})
+	procSetUEF.Call(uefCB)
+
 	// --- Launch the PE on a native thread ---
 	var threadID uint32
 	h, _, err := procCreateThread.Call(
@@ -139,6 +282,7 @@ func executePayload(ep []byte, epVA uint64) {
 		return
 	}
 
+	payloadThreadID = threadID
 	fmt.Printf("[+] Thread %d started, waiting …\n", threadID)
 
 	// Wait 3 seconds, then enumerate windows to diagnose

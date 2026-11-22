@@ -322,6 +322,15 @@ type ImportThunkCallback func(libName, funcName string, ordinal uint16, thunkRVA
 | `remote_pe_reader` | not ported (requires `ReadProcessMemory` and Windows handles) |
 | `is_bad_read_ptr` | replaced by slice bounds checks throughout |
 
+
+---
+
+## Building main.c
+### Windows
+cl cmd\test_payload\main.c user32.lib gdi32.lib /link /SUBSYSTEM:WINDOWS
+### *Nix
+x86_64-w64-mingw32-gcc -o test_payload.exe cmd\test_payload\main.c -mwindows
+
 ---
 
 ## License
