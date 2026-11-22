@@ -3,28 +3,47 @@ package peconv
 // pe_loader.go — high-level PE loading helpers
 // Port of pe_loader.cpp / pe_loader.h
 
-import "os"
+import (
+	"os"
+	"unsafe"
+)
 
 // LoadPEFromBytes is the high-level loader: takes raw PE bytes, maps them to
-// virtual format, applies relocations to newBase, and fills imports using
-// resolver.  Returns the mapped image slice or nil on failure.
+// virtual format, applies relocations, and fills imports using resolver.
+// Returns the mapped image slice or nil on failure.
 //
-// newBase = 0 means "keep the original ImageBase from the headers".
+// newBase = 0 means "try the PE's preferred ImageBase; if the allocation lands
+// elsewhere, apply relocations automatically."  A non-zero newBase requests a
+// specific load address (relocations are applied if needed).
 func LoadPEFromBytes(raw []byte, newBase uint64, resolver FunctionResolver) []byte {
-	mapped, _ := PeRawToVirtual(raw)
+	// Determine preferred base from the raw PE headers.
+	preferredBase := GetImageBase(raw)
+	if newBase == 0 {
+		newBase = preferredBase
+	}
+
+	// Try to allocate at the requested base; PeRawToVirtualEx will fall
+	// back to any available address if that fails.
+	mapped, _ := PeRawToVirtualEx(raw, uintptr(newBase))
 	if mapped == nil {
 		return nil
 	}
-	if newBase == 0 {
-		newBase = GetImageBase(mapped)
-	}
-	origBase := GetImageBase(mapped)
-	if newBase != origBase {
-		if !RelocateModule(mapped, newBase, origBase) {
-			// Relocation failed; update ImageBase field as a fallback
-			UpdateImageBase(mapped, newBase)
+
+	// The actual mapped address may differ from both the preferred base
+	// and the requested newBase.  Use it for relocations.
+	actualBase := uint64(uintptr(unsafe.Pointer(&mapped[0])))
+	origBase := GetImageBase(mapped) // == preferredBase (copied from raw headers)
+
+	if actualBase != origBase {
+		if !RelocateModule(mapped, actualBase, origBase) {
+			// Relocation failed; update ImageBase as a fallback
+			UpdateImageBase(mapped, actualBase)
+		} else {
+			// Relocations applied — update the header to match
+			UpdateImageBase(mapped, actualBase)
 		}
 	}
+
 	if resolver != nil {
 		FillImports(mapped, resolver)
 	}

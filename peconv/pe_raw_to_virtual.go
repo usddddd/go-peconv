@@ -76,17 +76,27 @@ func SectionsRawToVirtual(src, dst []byte) bool {
 // sections into their virtual positions, and returns the slice together with
 // its size.  Returns nil on failure.
 //
-// Note: unlike the C++ version this does NOT call VirtualAlloc — it uses a
-// plain Go make().  Use AllocPeBuffer (Windows-only) if you need executable
-// memory.
+// On Windows this calls AllocPeBuffer (VirtualAlloc with PAGE_EXECUTE_READWRITE)
+// so the mapped image is executable.  On other platforms it falls back to make().
 func PeRawToVirtual(src []byte) ([]byte, int) {
+	return PeRawToVirtualEx(src, 0)
+}
+
+// PeRawToVirtualEx is like PeRawToVirtual but attempts to allocate the image
+// at desiredBase.  Pass 0 to let the OS choose.  On Windows this uses
+// VirtualAlloc with PAGE_EXECUTE_READWRITE; on other platforms it ignores
+// desiredBase and uses make().
+func PeRawToVirtualEx(src []byte, desiredBase uintptr) ([]byte, int) {
 	imgSize := int(GetImageSize(src))
 	if imgSize == 0 {
 		return nil, 0
 	}
 	imgSize = int(RoundUpToUnit(uint32(imgSize), PageSize))
 
-	dst := make([]byte, imgSize)
+	dst := allocMappedBuffer(imgSize, desiredBase)
+	if dst == nil {
+		return nil, 0
+	}
 	if !SectionsRawToVirtual(src, dst) {
 		return nil, 0
 	}
