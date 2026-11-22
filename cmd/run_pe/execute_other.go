@@ -4,6 +4,10 @@ package main
 
 import "fmt"
 
+// peLoadedBase must match the declaration in execute_windows.go so that
+// main.go compiles on every platform.
+var peLoadedBase uint64
+
 // executePayload is a no-op on non-Windows platforms because the mapped
 // memory is not executable (allocated via make, not VirtualAlloc).
 // Use pe_parser or the dump written by printDumpPrompt for static analysis.
