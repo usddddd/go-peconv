@@ -218,34 +218,6 @@ baseFor := func(dllName string) uint64 {
 go test ./peconv/ -v
 ```
 
-Expected output:
-
-```
-=== RUN   TestGetNTHdrsOffset
---- PASS: TestGetNTHdrsOffset (0.00s)
-=== RUN   TestIs64Bit
---- PASS: TestIs64Bit (0.00s)
-=== RUN   TestGetImageSize
---- PASS: TestGetImageSize (0.00s)
-=== RUN   TestGetImageBase
---- PASS: TestGetImageBase (0.00s)
-=== RUN   TestGetEntryPointRVA
---- PASS: TestGetEntryPointRVA (0.00s)
-=== RUN   TestUpdateImageBase
---- PASS: TestUpdateImageBase (0.00s)
-=== RUN   TestRoundUpToUnit
---- PASS: TestRoundUpToUnit (0.00s)
-=== RUN   TestValidatePtr
---- PASS: TestValidatePtr (0.00s)
-=== RUN   TestReadCString
---- PASS: TestReadCString (0.00s)
-=== RUN   TestPeRawToVirtual
---- PASS: TestPeRawToVirtual (0.00s)
-=== RUN   TestRelocateModule
---- PASS: TestRelocateModule (0.00s)
-PASS
-ok  	github.com/go-peconv/peconv/peconv	0.002s
-```
 
 ---
 
@@ -335,6 +307,6 @@ x86_64-w64-mingw32-gcc -o test_payload.exe cmd\test_payload\main.c -mwindows
 
 ## License
 
-BSD 2-Clause — same as the original libpeconv.
+BSD 2-Clause
 
 Original C++ library by [hasherezade](https://github.com/hasherezade/libpeconv).
